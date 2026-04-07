@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ja">
+<body style="background: #111; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; overflow: hidden;">
+<canvas id="game" width="640" height="400" style="background: #000; border: 2px solid #444;"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+// ステート管理
+let gameState = "MENU"; 
+let x, y, dx, dy, paddleX, score, bricks, particles = [];
+let lives = 3;
+let currentStage = 0;
+let rankings = JSON.parse(localStorage.getItem("breakout_rankings")) || [];
+
+const ballRadius = 8, paddleHeight = 10, paddleWidth = 80;
+
+function updateRankings(newScore) {
+    rankings.push(newScore);
+    rankings.sort((a, b) => b - a);
+    rankings = rankings.slice(0, 3);
+    localStorage.setItem("breakout_rankings", JSON.stringify(rankings));
+}
+
+// ステージデザイン（0:なし, 1:ノーマル, 2:硬い, 3:超硬い）
+const STAGE_DESIGNS = [
+    [
+        [0,0,1,1,1,1,0,0],
+        [0,1,1,1,1,1,1,0],
+        [1,1,1,1,1,1,1,1]
+    ],
+    [
+        [2,2,0,0,0,0,2,2],
+        [1,1,2,2,2,2,1,1],
+        [0,1,1,2,2,1,1,0]
+    ],
+    [
+        [3,0,3,0,3,0,3,0],
+        [0,2,0,2,0,2,0,2],
+        [1,1,1,1,1,1,1,1]
+    ]
+];
+
+function initStage(stageIdx, speed) {
+    x = canvas.width/2; y = canvas.height-30;
+    dx = speed; dy = -speed;
+    paddleX = (canvas.width - paddleWidth) / 2;
+    
+    const design = STAGE_DESIGNS[stageIdx];
+    const bWidth = 65, bHeight = 20, bPadding = 10;
+    
+    bricks = [];
+    for(let c=0; c<design[0].length; c++) {
+        bricks[c] = [];
+        for(let r=0; r<design.length; r++) {
+            bricks[c][r] = { 
+                x: c * (bWidth + bPadding) + (canvas.width - (design[0].length * (bWidth + bPadding))) / 2, 
+                y: r * (bHeight + bPadding) + 60, 
+                status: design[r][c] 
+            };
+        }
+    }
+}
+
+function resetBall() {
+    x = canvas.width/2; y = canvas.height-30;
+    dx = Math.abs(dx); dy = -Math.abs(dy);
+    paddleX = (canvas.width - paddleWidth) / 2;
+}
+
+canvas.addEventListener("click", (e) => {
+    if(gameState === "MENU" || gameState === "GAMEOVER" || gameState === "CLEAR") {
+        lives = 3; score = 0; currentStage = 0;
+        initStage(currentStage, 4);
+        gameState = "PLAYING";
+    }
+});
+
+document.addEventListener("mousemove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    paddleX = e.clientX - rect.left - paddleWidth/2;
+});
+
+function draw() {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if(gameState === "MENU") {
+        drawText("BLOCK BREAKER ADVANCE", "30px Arial", 120, "#fff");
+        drawText("- RANKINGS -", "18px Arial", 160, "#ff4");
+        drawText(`1st: ${rankings[0] || 0}`, "16px Arial", 185, "#fff");
+        drawText(`2nd: ${rankings[1] || 0}`, "16px Arial", 205, "#ccc");
+        drawText(`3rd: ${rankings[2] || 0}`, "16px Arial", 225, "#a65");
+        drawText("CLICK TO START", "20px Arial", 280, "#4f4");
+    } 
+    else if(gameState === "PLAYING") updatePlaying();
+    else if(gameState === "GAMEOVER") {
+        drawText("GAME OVER", "40px Arial", 180, "#f44");
+        drawText(`SCORE: ${score}`, "20px Arial", 220, "#fff");
+        drawText("CLICK TO RESTART", "16px Arial", 280, "#aaa");
+    }
+    else if(gameState === "CLEAR") {
+        drawText("ALL STAGES CLEAR!", "40px Arial", 180, "#4f4");
+        drawText("CONGRATULATIONS!", "20px Arial", 230, "#fff");
+    }
+
+    requestAnimationFrame(draw);
+}
+
+function drawText(text, font, y, color) {
+    ctx.font = font; ctx.fillStyle = color; ctx.textAlign = "center";
+    ctx.fillText(text, canvas.width/2, y);
+}
+
+function updatePlaying() {
+    // UI表示
+    ctx.textAlign = "left"; ctx.fillStyle = "#fff"; ctx.font = "16px Arial";
+    ctx.fillText(`Score: ${score}  Stage: ${currentStage+1}  Lives: ${"❤️".repeat(lives)}`, 20, 30);
+
+    let activeBricks = 0;
+    bricks.forEach(col => col.forEach(b => {
+        if(b.status > 0) {
+            activeBricks++;
+            const colors = ["", "#FF5733", "#0095DD", "#9370DB"];
+            ctx.fillStyle = colors[b.status];
+            ctx.fillRect(b.x, b.y, 65, 20);
+
+            // 衝突判定のめり込み・多重ヒット防止バグ修正
+            let closestX = Math.max(b.x, Math.min(x, b.x + 65));
+            let closestY = Math.max(b.y, Math.min(y, b.y + 20));
+            let distanceX = x - closestX;
+            let distanceY = y - closestY;
+
+            if ((distanceX * distanceX) + (distanceY * distanceY) < (ballRadius * ballRadius)) {
+                let overlapX = (65 / 2 + ballRadius) - Math.abs(x - (b.x + 65 / 2));
+                let overlapY = (20 / 2 + ballRadius) - Math.abs(y - (b.y + 20 / 2));
+
+                if (overlapX >= overlapY) {
+                    dy = -dy;
+                    y = y > b.y + 10 ? b.y + 20 + ballRadius : b.y - ballRadius;
+                } else {
+                    dx = -dx;
+                    x = x > b.x + 32.5 ? b.x + 65 + ballRadius : b.x - ballRadius;
+                }
+
+                b.status--; score += 10;
+                for(let i=0; i<5; i++) particles.push({x:x, y:y, vx:(Math.random()-0.5)*5, vy:(Math.random()-0.5)*5, life:15});
+            }
+        }
+    }));
+
+    // ステージクリア判定
+    if(activeBricks === 0) {
+        currentStage++;
+        if(currentStage < STAGE_DESIGNS.length) {
+            initStage(currentStage, 4 + currentStage); // ステージ毎に少し速く
+        } else {
+            updateRankings(score);
+            gameState = "CLEAR";
+        }
+    }
+
+    // 壁・パドル反射
+    if(x + dx > canvas.width - ballRadius || x + dx < ballRadius) dx = -dx;
+    if(y + dy < ballRadius) dy = -dy;
+    else if(y + dy > canvas.height - ballRadius) {
+        if(x > paddleX && x < paddleX + paddleWidth) {
+            dx = (x - (paddleX + paddleWidth/2)) * 0.2;
+            dy = -dy;
+        } else {
+            lives--;
+            if(lives <= 0) {
+                updateRankings(score);
+                gameState = "GAMEOVER";
+            } else {
+                resetBall();
+            }
+        }
+    }
+
+    // パーティクル描画（バグ回避のため逆順ループ）
+    for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.life--;
+        ctx.fillStyle = `rgba(255,255,255,${p.life/15})`;
+        ctx.fillRect(p.x, p.y, 2, 2);
+        if(p.life <= 0) particles.splice(i, 1);
+    }
+
+    ctx.beginPath(); ctx.arc(x, y, ballRadius, 0, Math.PI*2);
+    ctx.fillStyle = "#fff"; ctx.fill(); ctx.closePath();
+    ctx.fillRect(paddleX, canvas.height - paddleHeight, paddleWidth, paddleHeight);
+    
+    x += dx; y += dy;
+}
+
+draw();
+</script>
+</body>
+</html>
